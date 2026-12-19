@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.AutoPilotViewModel
 import com.example.ui.components.*
@@ -42,31 +43,31 @@ class MainActivity : ComponentActivity() {
                                 selected = selectedTab == 0,
                                 onClick = { viewModel.selectTab(0) },
                                 icon = { Icon(Icons.Default.Home, contentDescription = "Home") },
-                                label = { Text("Home") }
+                                label = { Text("Home", maxLines = 1, fontSize = 11.sp) }
                             )
                             NavigationBarItem(
                                 selected = selectedTab == 1,
                                 onClick = { viewModel.selectTab(1) },
                                 icon = { Icon(Icons.Default.SmartToy, contentDescription = "Agent") },
-                                label = { Text("Agent") }
+                                label = { Text("Agent", maxLines = 1, fontSize = 11.sp) }
                             )
                             NavigationBarItem(
                                 selected = selectedTab == 2,
                                 onClick = { viewModel.selectTab(2) },
                                 icon = { Icon(Icons.Default.AutoMode, contentDescription = "Automate") },
-                                label = { Text("Automate") }
+                                label = { Text("Automate", maxLines = 1, fontSize = 11.sp) }
                             )
                             NavigationBarItem(
                                 selected = selectedTab == 3,
                                 onClick = { viewModel.selectTab(3) },
                                 icon = { Icon(Icons.Default.VpnLock, contentDescription = "VPN") },
-                                label = { Text("VPN") }
+                                label = { Text("VPN", maxLines = 1, fontSize = 11.sp) }
                             )
                             NavigationBarItem(
                                 selected = selectedTab == 4,
                                 onClick = { viewModel.selectTab(4) },
                                 icon = { Icon(Icons.Default.Person, contentDescription = "Profile") },
-                                label = { Text("Profile") }
+                                label = { Text("Profile", maxLines = 1, fontSize = 11.sp) }
                             )
                         }
                     }
