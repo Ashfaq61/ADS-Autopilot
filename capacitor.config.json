@@ -1,0 +1,6 @@
+{
+  "appId": "com.example.autopilot",
+  "appName": "AutoPilot",
+  "webDir": "dist",
+  "bundledWebRuntime": false
+}
