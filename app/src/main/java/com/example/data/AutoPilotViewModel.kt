@@ -3,6 +3,8 @@ package com.example.data
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.util.ProxyHelper
+import com.example.util.WebViewPool
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -10,6 +12,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+data class TabInfo(
+    val tabIndex: Int,
+    val deviceLabel: String,
+    val userAgent: String,
+    val proxyBadge: String,
+    val currentUrl: String
+)
 
 class AutoPilotViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = AutoPilotRepository(application)
@@ -29,29 +39,183 @@ class AutoPilotViewModel(application: Application) : AndroidViewModel(applicatio
     private val _settings = MutableStateFlow(repository.loadSettings())
     val settings: StateFlow<AgentSettings> = _settings.asStateFlow()
 
-    // Agent live simulation state
+    private val _selectedTab = MutableStateFlow(0) // Bottom Nav tab
+    val selectedTab: StateFlow<Int> = _selectedTab.asStateFlow()
+
+    fun selectTab(index: Int) {
+        _selectedTab.value = index
+    }
+
+    fun selectBottomTab(index: Int) {
+        _selectedTab.value = index
+    }
+
+    // Home / Active tasks compatibility
     private val _isAgentRunning = MutableStateFlow(false)
     val isAgentRunning: StateFlow<Boolean> = _isAgentRunning.asStateFlow()
 
     private val _activeTasks = MutableStateFlow<List<ActiveTask>>(emptyList())
     val activeTasks: StateFlow<List<ActiveTask>> = _activeTasks.asStateFlow()
 
-    private val _agentLogs = MutableStateFlow<List<String>>(listOf("System initialized. Ready for AutoPilot execution."))
-    val agentLogs: StateFlow<List<String>> = _agentLogs.asStateFlow()
+    fun stopTask(taskId: String) {
+        _activeTasks.update { list -> list.filter { it.id != taskId } }
+        addLog("Stopped task $taskId")
+    }
+
+    // Agent 5 live tabs state
+    private val _targetUrl = MutableStateFlow("https://example.com")
+    val targetUrl: StateFlow<String> = _targetUrl.asStateFlow()
+
+    private val _selectedWebViewTab = MutableStateFlow(0) // 0 to 4
+    val selectedWebViewTab: StateFlow<Int> = _selectedWebViewTab.asStateFlow()
+
+    private val userAgentsList = listOf(
+        Pair("Pixel 8 Pro", "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"),
+        Pair("Motorola Edge 40", "Mozilla/5.0 (Linux; Android 13; moto edge 40) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/118.0.0.0 Mobile Safari/537.36"),
+        Pair("Samsung S24", "Mozilla/5.0 (Linux; Android 14; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Mobile Safari/537.36"),
+        Pair("Windows 11 Chrome", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"),
+        Pair("Linux Desktop", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+    )
+
+    private val _tabInfos = MutableStateFlow<List<TabInfo>>(
+        List(5) { i ->
+            TabInfo(
+                tabIndex = i,
+                deviceLabel = userAgentsList[i % userAgentsList.size].first,
+                userAgent = userAgentsList[i % userAgentsList.size].second,
+                proxyBadge = "Direct (No Proxy)",
+                currentUrl = "https://example.com"
+            )
+        }
+    )
+    val tabInfos: StateFlow<List<TabInfo>> = _tabInfos.asStateFlow()
+
+    private val _isAutoRefreshRunning = MutableStateFlow(false)
+    val isAutoRefreshRunning: StateFlow<Boolean> = _isAutoRefreshRunning.asStateFlow()
 
     private val _cycleCount = MutableStateFlow(0)
     val cycleCount: StateFlow<Int> = _cycleCount.asStateFlow()
 
-    private val _activeTimerSeconds = MutableStateFlow(0)
-    val activeTimerSeconds: StateFlow<Int> = _activeTimerSeconds.asStateFlow()
+    private val _agentLogs = MutableStateFlow<List<String>>(listOf("AutoPilot V5 5-Tab Live WebView Engine Initialized."))
+    val agentLogs: StateFlow<List<String>> = _agentLogs.asStateFlow()
 
-    private val _selectedTab = MutableStateFlow(0) // 0: Home, 1: Agent, 2: Automate, 3: VPN, 4: Profile
-    val selectedTab: StateFlow<Int> = _selectedTab.asStateFlow()
+    private var autoRefreshJob: Job? = null
 
-    private var agentJob: Job? = null
+    init {
+        WebViewPool.init(application)
+    }
 
-    fun selectTab(index: Int) {
-        _selectedTab.value = index
+    fun selectWebViewTab(index: Int) {
+        _selectedWebViewTab.value = index
+    }
+
+    fun updateTargetUrl(url: String) {
+        _targetUrl.value = url
+    }
+
+    fun loadAllTabs(url: String? = null) {
+        val u = url ?: _targetUrl.value
+        _targetUrl.value = u
+        WebViewPool.clearAllCaches()
+        
+        val currentProxies = _proxies.value
+        val activeProxy = currentProxies.find { it.isConnected } ?: currentProxies.firstOrNull()
+
+        if (activeProxy != null) {
+            ProxyHelper.applyProxy(activeProxy.host, activeProxy.port) { success ->
+                if (success) {
+                    addLog("Applied proxy override: ${activeProxy.host}:${activeProxy.port}")
+                }
+            }
+        } else {
+            ProxyHelper.clearProxy {}
+        }
+
+        val updatedTabs = _tabInfos.value.mapIndexed { i, tab ->
+            val uaPair = userAgentsList[(i + _cycleCount.value) % userAgentsList.size]
+            val wv = WebViewPool.getWebView(i)
+            wv?.settings?.userAgentString = uaPair.second
+            wv?.loadUrl(u)
+
+            tab.copy(
+                deviceLabel = uaPair.first,
+                userAgent = uaPair.second,
+                proxyBadge = activeProxy?.label ?: "Direct",
+                currentUrl = u
+            )
+        }
+        _tabInfos.value = updatedTabs
+        _isAgentRunning.value = true
+        addLog("Loaded all 5 WebView tabs with target: $u")
+    }
+
+    fun refreshAllTabsNewDeviceAndIp() {
+        _cycleCount.update { it + 1 }
+        val u = _targetUrl.value
+        WebViewPool.clearAllCaches()
+
+        val currentProxies = _proxies.value
+        val connectedIdx = currentProxies.indexOfFirst { it.isConnected }
+        val nextProxy = if (currentProxies.isNotEmpty()) {
+            currentProxies[(connectedIdx + 1).coerceAtMost(currentProxies.size - 1)]
+        } else null
+
+        if (nextProxy != null) {
+            val updatedProxies = currentProxies.map { it.copy(isConnected = (it.id == nextProxy.id)) }
+            _proxies.value = updatedProxies
+            repository.saveProxies(updatedProxies)
+
+            ProxyHelper.applyProxy(nextProxy.host, nextProxy.port) { _ ->
+                addLog("Rotated Proxy IP to: ${nextProxy.label} (${nextProxy.host}:${nextProxy.port})")
+            }
+        }
+
+        val updatedTabs = _tabInfos.value.mapIndexed { i, tab ->
+            val uaPair = userAgentsList[(i + _cycleCount.value) % userAgentsList.size]
+            val wv = WebViewPool.getWebView(i)
+            wv?.settings?.userAgentString = uaPair.second
+            wv?.loadUrl(u)
+            if (_settings.value.scrollAndRefresh) {
+                wv?.evaluateJavascript("window.scrollBy(0, 500);", null)
+            }
+
+            tab.copy(
+                deviceLabel = uaPair.first,
+                userAgent = uaPair.second,
+                proxyBadge = nextProxy?.label ?: "Direct",
+                currentUrl = u
+            )
+        }
+        _tabInfos.value = updatedTabs
+        addLog("Cycle #${_cycleCount.value}: Rotated User-Agents across 5 tabs & refreshed IP.")
+    }
+
+    fun toggleAutoRefresh() {
+        if (_isAutoRefreshRunning.value) {
+            stopAutoRefresh()
+        } else {
+            startAutoRefresh()
+        }
+    }
+
+    private fun startAutoRefresh() {
+        _isAutoRefreshRunning.value = true
+        _isAgentRunning.value = true
+        addLog("Started Auto-Refresh timer (${_settings.value.sessionTimerSeconds}s interval).")
+        autoRefreshJob?.cancel()
+        autoRefreshJob = viewModelScope.launch {
+            while (_isAutoRefreshRunning.value) {
+                delay(_settings.value.sessionTimerSeconds * 1000L)
+                refreshAllTabsNewDeviceAndIp()
+            }
+        }
+    }
+
+    fun stopAutoRefresh() {
+        _isAutoRefreshRunning.value = false
+        _isAgentRunning.value = false
+        autoRefreshJob?.cancel()
+        addLog("Stopped Auto-Refresh.")
     }
 
     // Link actions
@@ -76,19 +240,26 @@ class AutoPilotViewModel(application: Application) : AndroidViewModel(applicatio
 
     // Proxy actions
     fun connectProxy(id: String) {
-        val updated = _proxies.value.map { p ->
-            p.copy(isConnected = (p.id == id))
-        }
+        val updated = _proxies.value.map { p -> p.copy(isConnected = (p.id == id)) }
         _proxies.value = updated
         repository.saveProxies(updated)
-        addLog("Connected to proxy node: ${_proxies.value.find { it.id == id }?.label ?: id}")
+        val p = _proxies.value.find { it.id == id }
+        if (p != null) {
+            ProxyHelper.applyProxy(p.host, p.port) { _ ->
+                addLog("Connected to VPN/Proxy: ${p.label}")
+            }
+        } else {
+            ProxyHelper.clearProxy {
+                addLog("Disconnected VPN/Proxy (Direct mode).")
+            }
+        }
     }
 
     fun addProxy(node: ProxyNode) {
         val updated = _proxies.value + node
         _proxies.value = updated
         repository.saveProxies(updated)
-        addLog("Added new private proxy: ${node.label} (${node.host}:${node.port})")
+        addLog("Added private proxy: ${node.label}")
     }
 
     fun removeProxy(id: String) {
@@ -99,13 +270,11 @@ class AutoPilotViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshLatency() {
         val updated = _proxies.value.map { p ->
-            val jitter = (-5..8).random()
-            val newPing = (p.pingMs + jitter).coerceIn(12, 180)
-            p.copy(pingMs = newPing)
+            p.copy(pingMs = (15..120).random())
         }
         _proxies.value = updated
         repository.saveProxies(updated)
-        addLog("Refreshed latency for all VPN & proxy nodes.")
+        addLog("Refreshed proxy latencies.")
     }
 
     // Schedule actions
@@ -114,7 +283,7 @@ class AutoPilotViewModel(application: Application) : AndroidViewModel(applicatio
         val updated = _schedules.value + item
         _schedules.value = updated
         repository.saveSchedules(updated)
-        addLog("Created schedule: $title at $time")
+        addLog("Created schedule: $title")
     }
 
     fun toggleSchedule(id: String) {
@@ -150,14 +319,12 @@ class AutoPilotViewModel(application: Application) : AndroidViewModel(applicatio
         repository.saveAutomations(updated)
     }
 
-    // Settings actions
     fun updateSettings(newSettings: AgentSettings) {
         _settings.value = newSettings
         repository.saveSettings(newSettings)
-        addLog("Updated Agent settings (Root: ${newSettings.rootAccess}, Identity: ${newSettings.sessionIdentity})")
+        addLog("Updated Agent settings.")
     }
 
-    // Backup & Restore
     fun exportBackup(): String = repository.exportToJson()
 
     fun importBackup(jsonStr: String): Boolean {
@@ -168,7 +335,7 @@ class AutoPilotViewModel(application: Application) : AndroidViewModel(applicatio
             _schedules.value = repository.loadSchedules()
             _automations.value = repository.loadAutomations()
             _settings.value = repository.loadSettings()
-            addLog("Successfully restored configuration from backup.")
+            addLog("Restored configuration from backup.")
         }
         return success
     }
@@ -180,72 +347,10 @@ class AutoPilotViewModel(application: Application) : AndroidViewModel(applicatio
         _schedules.value = repository.loadSchedules()
         _automations.value = repository.loadAutomations()
         _settings.value = repository.loadSettings()
-        _activeTasks.value = emptyList()
-        _agentLogs.value = listOf("Local data cleared and reset to defaults.")
+        _isAutoRefreshRunning.value = false
         _isAgentRunning.value = false
-        agentJob?.cancel()
-    }
-
-    // Agent Simulation Control
-    fun toggleAgent() {
-        if (_isAgentRunning.value) {
-            stopAgent()
-        } else {
-            startAgent()
-        }
-    }
-
-    private fun startAgent() {
-        _isAgentRunning.value = true
-        addLog("Starting AutoPilot Popup Agent session...")
-        
-        val activeLinks = _links.value.filter { it.active }
-        val tasks = activeLinks.mapIndexed { index, link ->
-            ActiveTask(
-                id = "task_$index",
-                name = "Session #${index + 1}",
-                targetUrl = link.url,
-                status = "Running",
-                durationSeconds = _settings.value.sessionTimerSeconds,
-                progress = 0.1f
-            )
-        }
-        _activeTasks.value = tasks
-
-        agentJob?.cancel()
-        agentJob = viewModelScope.launch {
-            var timer = 0
-            while (_isAgentRunning.value) {
-                delay(1000L)
-                timer++
-                _activeTimerSeconds.value = timer
-                if (timer % 5 == 0) {
-                    _cycleCount.update { it + 1 }
-                    addLog("Cycle #${_cycleCount.value}: Emulating identity [${_settings.value.sessionIdentity}], scrolling & refreshing tabs...")
-                }
-                _activeTasks.update { list ->
-                    list.map { t ->
-                        val newProg = (t.progress + 0.05f).coerceAtMost(1.0f)
-                        t.copy(progress = if (newProg >= 1.0f) 0.1f else newProg)
-                    }
-                }
-            }
-        }
-    }
-
-    fun stopAgent() {
-        _isAgentRunning.value = false
-        agentJob?.cancel()
-        _activeTasks.value = emptyList()
-        addLog("AutoPilot Agent stopped.")
-    }
-
-    fun stopTask(taskId: String) {
-        _activeTasks.update { list -> list.filter { it.id != taskId } }
-        addLog("Stopped task $taskId")
-        if (_activeTasks.value.isEmpty()) {
-            stopAgent()
-        }
+        autoRefreshJob?.cancel()
+        _agentLogs.value = listOf("Local data cleared.")
     }
 
     private fun addLog(msg: String) {

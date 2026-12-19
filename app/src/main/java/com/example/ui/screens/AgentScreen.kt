@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.webkit.WebView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,7 +18,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.AutoPilotViewModel
+import com.example.util.WebViewPool
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -26,13 +29,15 @@ fun AgentScreen(
     onNavigateToVpn: () -> Unit,
     onOpenAddLinkModal: () -> Unit
 ) {
-    val links by viewModel.links.collectAsState()
+    val targetUrl by viewModel.targetUrl.collectAsState()
+    val selectedWebViewTab by viewModel.selectedWebViewTab.collectAsState()
+    val tabInfos by viewModel.tabInfos.collectAsState()
     val settings by viewModel.settings.collectAsState()
-    val isRunning by viewModel.isAgentRunning.collectAsState()
-    val logs by viewModel.agentLogs.collectAsState()
+    val isAutoRunning by viewModel.isAutoRefreshRunning.collectAsState()
     val cycleCount by viewModel.cycleCount.collectAsState()
-    val timerSeconds by viewModel.activeTimerSeconds.collectAsState()
+    val logs by viewModel.agentLogs.collectAsState()
 
+    var urlInput by remember { mutableStateOf(targetUrl) }
     var showLogsDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
@@ -57,85 +62,30 @@ fun AgentScreen(
                             .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.SmartToy, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Default.Web, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     }
                     Column {
-                        Text("Popup Agent", fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                        Text("Automated browser & session runner", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                        Text("Popup Agent (5 Live Tabs)", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text("Rotating User-Agents & Proxy IP per cycle", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     }
                 }
 
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = if (isRunning) Color(0xFF10B981).copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant
+                    color = if (isAutoRunning) Color(0xFF10B981).copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant
                 ) {
                     Text(
-                        text = if (isRunning) "Running" else "Ready",
+                        text = if (isAutoRunning) "Auto-Refresh ON" else "Idle",
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (isRunning) Color(0xFF10B981) else MaterialTheme.colorScheme.outline
+                        color = if (isAutoRunning) Color(0xFF10B981) else MaterialTheme.colorScheme.outline
                     )
                 }
             }
         }
 
-        // Primary Control CTA
-        item {
-            Button(
-                onClick = { viewModel.toggleAgent() },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isRunning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                )
-            ) {
-                Icon(if (isRunning) Icons.Default.Stop else Icons.Default.PlayArrow, contentDescription = null)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (isRunning) "Stop Agent Session" else "Start Agent Session",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        // Live stats if running
-        if (isRunning) {
-            item {
-                Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceAround
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("Cycles", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
-                            Text("$cycleCount", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("Duration", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
-                            Text("${timerSeconds}s", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("Logs", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
-                            TextButton(onClick = { showLogsDialog = true }, contentPadding = PaddingValues(0.dp)) {
-                                Text("View Live", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Target Links Card
+        // Target URL Input & Actions Card
         item {
             Card(
                 shape = RoundedCornerShape(16.dp),
@@ -143,84 +93,139 @@ fun AgentScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Target Links (${links.size})", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        TextButton(onClick = onOpenAddLinkModal) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Add Link", fontSize = 12.sp)
-                        }
-                    }
+                    Text("Target URL across all 5 Tabs", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Spacer(modifier = Modifier.height(8.dp))
-                    if (links.isEmpty()) {
-                        Text("No target links added yet.", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                    } else {
-                        links.forEach { link ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Checkbox(
-                                        checked = link.active,
-                                        onCheckedChange = { viewModel.toggleLinkActive(link.id) }
-                                    )
-                                    Text(link.url, fontSize = 13.sp, maxLines = 1, modifier = Modifier.weight(1f))
-                                }
-                                IconButton(onClick = { viewModel.removeLink(link.id) }, modifier = Modifier.size(32.dp)) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.outline, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Session & Identity
-        item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Session & Identity", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("URL (e.g. https://example.com)") }
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf("Mixed", "Mobile", "Desktop").forEach { mode ->
-                            val selected = settings.sessionIdentity == mode
-                            OutlinedButton(
-                                onClick = { viewModel.updateSettings(settings.copy(sessionIdentity = mode)) },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
-                                )
-                            ) {
-                                Text(mode, fontSize = 12.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-                            }
+                        Button(
+                            onClick = { viewModel.loadAllTabs(urlInput) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Load All 5 Tabs", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.refreshAllTabsNewDeviceAndIp() },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Refresh All (New IP)", fontSize = 11.sp)
                         }
                     }
                 }
             }
         }
 
-        // Session Timer Slider & Presets
+        // Tab Switcher (Tab 1 to Tab 5 chips)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Select Live WebView Tab", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    TextButton(onClick = { showLogsDialog = true }) {
+                        Text("View Logs ($cycleCount cycles)", fontSize = 12.sp)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    tabInfos.forEach { tab ->
+                        val selected = selectedWebViewTab == tab.tabIndex
+                        ElevatedFilterChip(
+                            selected = selected,
+                            onClick = { viewModel.selectWebViewTab(tab.tabIndex) },
+                            label = {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("Tab ${tab.tabIndex + 1}", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text(tab.deviceLabel.split(" ").first(), fontSize = 9.sp, color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.outline)
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Active Tab Details & Live WebView Preview
+        item {
+            val currentTab = tabInfos.getOrNull(selectedWebViewTab)
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Tab ${selectedWebViewTab + 1} Preview", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text("Device: ${currentTab?.deviceLabel ?: "Unknown"}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = currentTab?.proxyBadge ?: "Direct",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Live AndroidView WebView Box
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(350.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White)
+                    ) {
+                        AndroidView(
+                            factory = { ctx ->
+                                WebViewPool.getWebView(selectedWebViewTab) ?: WebView(ctx).also { wv ->
+                                    wv.settings.javaScriptEnabled = true
+                                    wv.settings.domStorageEnabled = true
+                                }
+                            },
+                            update = { wv ->
+                                // Active WebView update
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            }
+        }
+
+        // Session Timer Slider & Auto-Refresh Control
         item {
             Card(
                 shape = RoundedCornerShape(16.dp),
@@ -233,7 +238,7 @@ fun AgentScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Session Timer", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text("Auto-Refresh Interval", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         Text("${settings.sessionTimerSeconds}s", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                     }
                     Spacer(modifier = Modifier.height(8.dp))
@@ -259,37 +264,28 @@ fun AgentScreen(
                             }
                         }
                     }
-                }
-            }
-        }
 
-        // Toggle Switch: Scroll & Refresh
-        item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Scroll & Refresh Tabs", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text("Auto-scroll page content and refresh active tabs periodically.", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Button(
+                        onClick = { viewModel.toggleAutoRefresh() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isAutoRunning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                        )
+                    ) {
+                        Icon(if (isAutoRunning) Icons.Default.Stop else Icons.Default.PlayArrow, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (isAutoRunning) "Stop Auto-Refresh Timer" else "Start Auto-Refresh Timer", fontWeight = FontWeight.Bold)
                     }
-                    Switch(
-                        checked = settings.scrollAndRefresh,
-                        onCheckedChange = { viewModel.updateSettings(settings.copy(scrollAndRefresh = it)) }
-                    )
                 }
             }
         }
 
-        // Network Card
+        // Auto Scroll & VPN Network Card
         item {
             Card(
                 shape = RoundedCornerShape(16.dp),
@@ -303,12 +299,12 @@ fun AgentScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Residential IP", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Text("Connects automatically with proxy node protection", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                            Text("Auto Scroll Tabs", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text("Executes window.scrollBy(0, 500) upon loading", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                         }
                         Switch(
-                            checked = settings.residentialIpAuto,
-                            onCheckedChange = { viewModel.updateSettings(settings.copy(residentialIpAuto = it)) }
+                            checked = settings.scrollAndRefresh,
+                            onCheckedChange = { viewModel.updateSettings(settings.copy(scrollAndRefresh = it)) }
                         )
                     }
                     Spacer(modifier = Modifier.height(12.dp))
@@ -318,8 +314,30 @@ fun AgentScreen(
                     ) {
                         Icon(Icons.Default.VpnLock, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Manage IP on VPN Screen", fontSize = 13.sp)
+                        Text("Manage Proxies & VPN on VPN Screen", fontSize = 13.sp)
                     }
+                }
+            }
+        }
+
+        // Note about ProxyController
+        item {
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text(
+                        "Note: ProxyController applies app-wide per-cycle. Real IP rotation requires valid user-supplied SOCKS5/HTTP proxies on the VPN screen.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -333,7 +351,7 @@ fun AgentScreen(
     if (showLogsDialog) {
         AlertDialog(
             onDismissRequest = { showLogsDialog = false },
-            title = { Text("Agent Live Logs") },
+            title = { Text("Agent Live Execution Logs") },
             text = {
                 LazyColumn(
                     modifier = Modifier
