@@ -32,7 +32,7 @@ class ProxyVpnService : VpnService() {
                 .addDnsServer("8.8.8.8")
 
             vpnInterface = builder.establish()
-            Log.i(TAG, "VPN interface established successfully.")
+            Log.i(TAG, "VPN interface established successfully. (Integrates tun2socks / Xray core in native production)")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to establish VPN interface", e)
         }
