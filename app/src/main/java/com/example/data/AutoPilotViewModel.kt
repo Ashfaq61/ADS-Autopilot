@@ -18,7 +18,9 @@ data class TabInfo(
     val deviceLabel: String,
     val userAgent: String,
     val proxyBadge: String,
-    val currentUrl: String
+    val currentUrl: String,
+    val hasError: Boolean = false,
+    val errorMessage: String = ""
 )
 
 class AutoPilotViewModel(application: Application) : AndroidViewModel(application) {
@@ -66,9 +68,6 @@ class AutoPilotViewModel(application: Application) : AndroidViewModel(applicatio
     private val _targetUrl = MutableStateFlow("https://example.com")
     val targetUrl: StateFlow<String> = _targetUrl.asStateFlow()
 
-    private val _selectedWebViewTab = MutableStateFlow(0) // 0 to 4
-    val selectedWebViewTab: StateFlow<Int> = _selectedWebViewTab.asStateFlow()
-
     private val userAgentsList = listOf(
         Pair("Pixel 8 Pro", "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"),
         Pair("Motorola Edge 40", "Mozilla/5.0 (Linux; Android 13; moto edge 40) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/118.0.0.0 Mobile Safari/537.36"),
@@ -96,30 +95,42 @@ class AutoPilotViewModel(application: Application) : AndroidViewModel(applicatio
     private val _cycleCount = MutableStateFlow(0)
     val cycleCount: StateFlow<Int> = _cycleCount.asStateFlow()
 
-    private val _agentLogs = MutableStateFlow<List<String>>(listOf("AutoPilot V5 5-Tab Live WebView Engine Initialized."))
+    private val _agentLogs = MutableStateFlow<List<String>>(listOf("AutoPilot V5 5-Tab Live WebView Grid Initialized."))
     val agentLogs: StateFlow<List<String>> = _agentLogs.asStateFlow()
 
     private var autoRefreshJob: Job? = null
 
     init {
         WebViewPool.init(application)
+        WebViewPool.onErrorListener = { tabIndex, errorCode, description ->
+            handleWebViewError(tabIndex, errorCode, description)
+        }
     }
 
-    fun selectWebViewTab(index: Int) {
-        _selectedWebViewTab.value = index
+    private fun normalizeUrl(input: String): String {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return "https://example.com"
+        return if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+            "https://$trimmed"
+        } else {
+            trimmed
+        }
     }
 
     fun updateTargetUrl(url: String) {
         _targetUrl.value = url
     }
 
-    fun loadAllTabs(url: String? = null) {
-        val u = url ?: _targetUrl.value
-        _targetUrl.value = u
+    fun loadAllTabs(urlInput: String? = null, bypassProxy: Boolean = false) {
+        val raw = urlInput ?: _targetUrl.value
+        val normalized = normalizeUrl(raw)
+        _targetUrl.value = normalized
         WebViewPool.clearAllCaches()
-        
+
         val currentProxies = _proxies.value
-        val activeProxy = currentProxies.find { it.isConnected } ?: currentProxies.firstOrNull()
+        val activeProxy = if (!bypassProxy) {
+            currentProxies.find { it.isConnected } ?: currentProxies.firstOrNull()
+        } else null
 
         if (activeProxy != null) {
             ProxyHelper.applyProxy(activeProxy.host, activeProxy.port) { success ->
@@ -128,32 +139,37 @@ class AutoPilotViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         } else {
-            ProxyHelper.clearProxy {}
+            ProxyHelper.clearProxy {
+                if (bypassProxy) addLog("Direct Test: Bypassed proxy override.")
+            }
         }
 
         val updatedTabs = _tabInfos.value.mapIndexed { i, tab ->
             val uaPair = userAgentsList[(i + _cycleCount.value) % userAgentsList.size]
             val wv = WebViewPool.getWebView(i)
             wv?.settings?.userAgentString = uaPair.second
-            wv?.loadUrl(u)
+            wv?.loadUrl(normalized)
 
             tab.copy(
                 deviceLabel = uaPair.first,
                 userAgent = uaPair.second,
-                proxyBadge = activeProxy?.label ?: "Direct",
-                currentUrl = u
+                proxyBadge = if (bypassProxy) "Direct Test" else (activeProxy?.label ?: "Direct"),
+                currentUrl = normalized,
+                hasError = false,
+                errorMessage = ""
             )
         }
         _tabInfos.value = updatedTabs
         _isAgentRunning.value = true
-        addLog("Loaded all 5 WebView tabs with target: $u")
+        addLog("Loaded all 5 tabs with target: $normalized (${if (bypassProxy) "Bypassing Proxy" else "Using Proxy"})")
     }
 
     fun refreshAllTabsNewDeviceAndIp() {
         _cycleCount.update { it + 1 }
-        val u = _targetUrl.value
+        val normalized = normalizeUrl(_targetUrl.value)
         WebViewPool.clearAllCaches()
 
+        // Auto fail-over / rotate proxy
         val currentProxies = _proxies.value
         val connectedIdx = currentProxies.indexOfFirst { it.isConnected }
         val nextProxy = if (currentProxies.isNotEmpty()) {
@@ -166,15 +182,17 @@ class AutoPilotViewModel(application: Application) : AndroidViewModel(applicatio
             repository.saveProxies(updatedProxies)
 
             ProxyHelper.applyProxy(nextProxy.host, nextProxy.port) { _ ->
-                addLog("Rotated Proxy IP to: ${nextProxy.label} (${nextProxy.host}:${nextProxy.port})")
+                addLog("Fail-over / Rotated Proxy to: ${nextProxy.label} (${nextProxy.host}:${nextProxy.port})")
             }
+        } else {
+            ProxyHelper.clearProxy {}
         }
 
         val updatedTabs = _tabInfos.value.mapIndexed { i, tab ->
             val uaPair = userAgentsList[(i + _cycleCount.value) % userAgentsList.size]
             val wv = WebViewPool.getWebView(i)
             wv?.settings?.userAgentString = uaPair.second
-            wv?.loadUrl(u)
+            wv?.loadUrl(normalized)
             if (_settings.value.scrollAndRefresh) {
                 wv?.evaluateJavascript("window.scrollBy(0, 500);", null)
             }
@@ -183,11 +201,26 @@ class AutoPilotViewModel(application: Application) : AndroidViewModel(applicatio
                 deviceLabel = uaPair.first,
                 userAgent = uaPair.second,
                 proxyBadge = nextProxy?.label ?: "Direct",
-                currentUrl = u
+                currentUrl = normalized,
+                hasError = false,
+                errorMessage = ""
             )
         }
         _tabInfos.value = updatedTabs
-        addLog("Cycle #${_cycleCount.value}: Rotated User-Agents across 5 tabs & refreshed IP.")
+        addLog("Cycle #${_cycleCount.value}: Rotated User-Agents across 5 tabs & shifted proxy.")
+    }
+
+    private fun handleWebViewError(tabIndex: Int, errorCode: Int, description: String) {
+        addLog("Tab ${tabIndex + 1} WebView Error [Code $errorCode]: $description. Triggering proxy fail-over shift...")
+        _tabInfos.update { list ->
+            list.map { t ->
+                if (t.tabIndex == tabIndex) {
+                    t.copy(hasError = true, errorMessage = "Error $errorCode: $description")
+                } else t
+            }
+        }
+        // Auto fail-over shift to next proxy on error
+        refreshAllTabsNewDeviceAndIp()
     }
 
     fun toggleAutoRefresh() {
@@ -201,7 +234,7 @@ class AutoPilotViewModel(application: Application) : AndroidViewModel(applicatio
     private fun startAutoRefresh() {
         _isAutoRefreshRunning.value = true
         _isAgentRunning.value = true
-        addLog("Started Auto-Refresh timer (${_settings.value.sessionTimerSeconds}s interval).")
+        addLog("Started Auto-Refresh Loop (${_settings.value.sessionTimerSeconds}s interval).")
         autoRefreshJob?.cancel()
         autoRefreshJob = viewModelScope.launch {
             while (_isAutoRefreshRunning.value) {
@@ -215,13 +248,13 @@ class AutoPilotViewModel(application: Application) : AndroidViewModel(applicatio
         _isAutoRefreshRunning.value = false
         _isAgentRunning.value = false
         autoRefreshJob?.cancel()
-        addLog("Stopped Auto-Refresh.")
+        addLog("Stopped Auto-Refresh Loop.")
     }
 
     // Link actions
     fun addLink(url: String) {
-        if (url.isBlank()) return
-        val updated = _links.value + TargetLink(id = System.currentTimeMillis().toString(), url = url.trim(), active = true)
+        val normalized = normalizeUrl(url)
+        val updated = _links.value + TargetLink(id = System.currentTimeMillis().toString(), url = normalized, active = true)
         _links.value = updated
         repository.saveLinks(updated)
     }
@@ -279,7 +312,8 @@ class AutoPilotViewModel(application: Application) : AndroidViewModel(applicatio
 
     // Schedule actions
     fun addSchedule(title: String, targetLink: String, time: String, repeat: String) {
-        val item = ScheduleItem(id = System.currentTimeMillis().toString(), title = title, targetLink = targetLink, time = time, enabled = true, repeat = repeat)
+        val normalized = normalizeUrl(targetLink)
+        val item = ScheduleItem(id = System.currentTimeMillis().toString(), title = title, targetLink = normalized, time = time, enabled = true, repeat = repeat)
         val updated = _schedules.value + item
         _schedules.value = updated
         repository.saveSchedules(updated)

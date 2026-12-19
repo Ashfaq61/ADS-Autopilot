@@ -2,12 +2,15 @@ package com.example.util
 
 import android.content.Context
 import android.webkit.CookieManager
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 
 object WebViewPool {
     private val webViews = mutableListOf<WebView>()
+    var onErrorListener: ((tabIndex: Int, errorCode: Int, description: String) -> Unit)? = null
 
     fun init(context: Context) {
         if (webViews.isEmpty()) {
@@ -17,9 +20,17 @@ object WebViewPool {
                     settings.domStorageEnabled = true
                     settings.cacheMode = WebSettings.LOAD_NO_CACHE
                     webViewClient = object : WebViewClient() {
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            super.onPageFinished(view, url)
-                            // Optional auto-scroll handled in service/viewmodel or on page finished
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: WebResourceError?
+                        ) {
+                            super.onReceivedError(view, request, error)
+                            if (request?.isForMainFrame == true) {
+                                val code = error?.errorCode ?: -1
+                                val desc = error?.description?.toString() ?: "Unknown error"
+                                onErrorListener?.invoke(i, code, desc)
+                            }
                         }
                     }
                 }
@@ -28,26 +39,19 @@ object WebViewPool {
         }
     }
 
-    fun getWebView(index: Int): WebView? {
-        return webViews.getOrNull(index)
-    }
+    fun getWebView(index: Int): WebView? = webViews.getOrNull(index)
 
     fun getAll(): List<WebView> = webViews
 
     fun clearAllCaches() {
-        val cookieManager = CookieManager.getInstance()
         try {
-            cookieManager.removeAllCookies(null)
-        } catch (e: Exception) {
-            // ignore
-        }
+            CookieManager.getInstance().removeAllCookies(null)
+        } catch (e: Exception) {}
         webViews.forEach { wv ->
             try {
                 wv.clearCache(true)
                 wv.clearHistory()
-            } catch (e: Exception) {
-                // ignore
-            }
+            } catch (e: Exception) {}
         }
     }
 }
